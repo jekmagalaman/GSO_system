@@ -2,9 +2,18 @@ from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.utils import timezone
 from datetime import datetime
+import calendar
+import openpyxl
+from django.http import HttpResponse
+from django.conf import settings
+import os
 
 from requests.models import ServiceRequest
 from .models import WorkAccomplishmentReport
+
+
+
+
 
 
 @login_required
@@ -40,7 +49,6 @@ def accomplishment_report(request):
         elif isinstance(date_value, datetime) and timezone.is_naive(date_value):
             date_value = timezone.make_aware(date_value)
 
-        # If assigned_personnel is a string, split by comma or wrap in list
         personnel_list = []
         if mig.assigned_personnel:
             if isinstance(mig.assigned_personnel, str):
@@ -59,6 +67,13 @@ def accomplishment_report(request):
             "rating": getattr(mig, "rating", None),
         })
 
+    # ✅ Collect all unique personnel for dropdown (before filtering)
+    all_personnel = set()
+    for r in reports:
+        for p in r["personnel"]:
+            if p and p != "Unassigned":
+                all_personnel.add(p)
+    personnel_list = sorted(all_personnel)
 
     # Apply search filter
     search_query = request.GET.get("user_status")
@@ -70,13 +85,21 @@ def accomplishment_report(request):
     if unit_filter:
         reports = [r for r in reports if r["unit"] == unit_filter]
 
+    # Apply personnel filter
+    personnel_filter = request.GET.get("personnel")
+    if personnel_filter:
+        reports = [r for r in reports if personnel_filter in r["personnel"]]
+
     # Sort by date (descending)
     reports.sort(key=lambda r: r["date"], reverse=True)
 
     return render(
         request,
         "gso_office/accomplishment_report/accomplishment_report.html",
-        {"reports": reports}
+        {
+            "reports": reports,
+            "personnel_list": personnel_list,
+        }
     )
 
 
@@ -89,14 +112,6 @@ def accomplishment_report(request):
 
 
 
-
-
-
-import openpyxl
-from django.http import HttpResponse
-from django.conf import settings
-import os
-import calendar
 
 @login_required
 def generate_ipmt(request):
@@ -111,8 +126,50 @@ def generate_ipmt(request):
     month_name = f"{calendar.month_name[month_num]} {year}"
 
     # --- Collect reports (ServiceRequest + MigratedReport) ---
-    reports = []  
-    # Fill this list with reports as before (your logic here)
+    completed_requests = ServiceRequest.objects.filter(status="Completed")
+    migrated_reports = WorkAccomplishmentReport.objects.all()
+
+    reports = []
+
+    # Normalize ServiceRequest
+    for req in completed_requests:
+        if personnel_name not in [p.get_full_name() for p in req.assigned_personnel.all()]:
+            continue
+        if req.created_at.year != year or req.created_at.month != month_num:
+            continue
+
+        reports.append({
+            "unit": req.unit,
+            "description": req.description,
+            "status": req.status,
+        })
+
+    # Normalize MigratedReport
+    for mig in migrated_reports:
+        date_value = mig.date_started
+        if not date_value:
+            continue
+        if not isinstance(date_value, datetime):
+            date_value = datetime.combine(date_value, datetime.min.time())
+
+        if date_value.year != year or date_value.month != month_num:
+            continue
+
+        personnel_list = []
+        if mig.assigned_personnel:
+            if isinstance(mig.assigned_personnel, str):
+                personnel_list = [name.strip() for name in mig.assigned_personnel.split(",")]
+            else:
+                personnel_list = [mig.assigned_personnel]
+
+        if personnel_name not in personnel_list:
+            continue
+
+        reports.append({
+            "unit": mig.request_type,
+            "description": mig.description,
+            "status": "Completed",
+        })
 
     # --- Load the IPMT template ---
     template_path = os.path.join(settings.BASE_DIR, "static", "ipmt_template.xlsx")
@@ -128,7 +185,7 @@ def generate_ipmt(request):
     for i, r in enumerate(reports, start=start_row):
         ws.cell(row=i, column=1).value = r.get("unit")          # Success Indicator
         ws.cell(row=i, column=2).value = r.get("description")   # Actual Accomplishment
-        ws.cell(row=i, column=3).value = "Completed"            # Comments / Remarks
+        ws.cell(row=i, column=3).value = r.get("status")        # Comments / Remarks
 
     # Return file
     response = HttpResponse(

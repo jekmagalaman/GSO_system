@@ -154,6 +154,11 @@ def unit_head_request_detail(request, pk):
     # ✅ Fetch reports linked to this request
     reports = req.reports.select_related("personnel").order_by("-created_at")
 
+    # ✅ Prepare dictionary of assigned materials and quantities
+    assigned_materials = {
+        rm.material.id: rm.quantity for rm in req.requestmaterial_set.all()
+    }
+
     if request.method == "POST":
         # ✅ Assign personnel
         if "personnel_ids" in request.POST and req.status not in ["Done for Review", "Completed"]:
@@ -211,11 +216,9 @@ def unit_head_request_detail(request, pk):
         "req": req,
         "personnel": personnel,
         "materials": materials,
-        "reports": reports,  # ✅ Now available in template
+        "reports": reports,
+        "assigned_materials": assigned_materials,  # ✅ Pass dictionary to template
     })
-
-
-
 
 
 
